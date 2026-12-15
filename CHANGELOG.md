@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.8.0] - 2026-12-14
+
+### RPF v0.14.7 (raptrix-cim-arrow 0.8.0)
+
+- Clean-cut upgrade to RPF `v0.14.7` via `raptrix-cim-arrow` 0.8.0; writers emit `v0.14.7` and readers accept `v0.14.7` / `0.14.7` only.
+- Unified `Int32` dictionary indices, non-null deterministic `shunt_id` foreign keys on `switched_shunt_banks`, required `dc_converters` (#19), and canonical `Timestamp(Microsecond, UTC)` timestamps.
+
 ## [0.7.6] - 2026-11-11
 
 ### RPF v0.14.6 (raptrix-cim-arrow 0.7.7)

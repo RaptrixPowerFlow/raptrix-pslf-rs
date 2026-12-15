@@ -11,7 +11,7 @@
 
 **raptrix-pslf-rs**
 
-This document provides the field-by-field rules for translating GE PSLF EPC (power flow) and DYD (dynamics) records into the Raptrix PowerFlow Interchange (`.rpf` / RPF **v0.14.5**) Apache Arrow schema.
+This document provides the field-by-field rules for translating GE PSLF EPC (power flow) and DYD (dynamics) records into the Raptrix PowerFlow Interchange (`.rpf` / RPF **v0.14.7**) Apache Arrow schema.
 
 **Fidelity policy**: numeric fields are written exactly as they appear in the source EPC file unless an explicit normalisation rule is documented below. No value clamping, substitution, or scaling is applied at parse time except where required to match the RPF schema units (e.g. MVA → per-unit on SBASE). Validation and singularity handling are the responsibility of the downstream solver.
 
@@ -19,11 +19,12 @@ This document provides the field-by-field rules for translating GE PSLF EPC (pow
 
 ## Version compatibility
 
-- **RPF contract**: **v0.14.6** emit (`raptrix-cim-arrow` 0.7.7). Readers accept **`v0.14.6`**, **`0.14.6`**, **`v0.14.5`**, and **`0.14.5`**. v0.14.4 and every older stamp are rejected. Re-export cached `.rpf` files. `v0.15.0` is reserved and is not used. DYD tails are `p1`..`pN`; dictionary names and `classical_params` are written only when the token count matches. EPC/DYD does not carry the v0.14.6 screening fields, so the default path still omits `computational_load_profiles` and leaves `computational_load_mode` null. `ExportOptions.computational_load_profiles` emits caller-supplied rows and leaves unset fields null. `metadata.raptrix_version` is the schema stamp `v0.14.6`. `shunt_control_mode` / `regulated_bus_id` are **null** — do not invent MODSW from EPC SVD.
-- Trailing nullable **`is_secured` / `is_bes` / `is_bps` / `is_bptf`** on `branches`, `transformers_2w`, `transformers_3w`, and `multi_section_lines` are **null**. Do not invent BES from kV.
-- `branches` is 36 columns. Trailing **`g_from` / `b_from` / `g_to` / `b_to`** are **null** (this source has R, X, and B only). `b_shunt` stays total line charging. Bus `g_shunt` / `b_shunt` aggregation is unchanged.
+- **RPF contract**: **v0.14.7** clean-cut emit (`raptrix-cim-arrow` 0.8.0). Readers accept **`v0.14.7`** and **`0.14.7`** only; v0.14.6 and all older stamps are rejected. Re-export cached `.rpf` files. `v0.15.0` is reserved and is not used. DYD tails are `p1`..`pN`; dictionary names and `classical_params` are written only when the token count matches. EPC/DYD does not carry screening fields, so the default path omits `computational_load_profiles` and leaves `computational_load_mode` null. `ExportOptions.computational_load_profiles` emits caller-supplied rows and leaves unset fields null. `metadata.raptrix_version` is the schema stamp `v0.14.7`. `shunt_control_mode` / `regulated_bus_id` are **null** — do not invent MODSW from EPC SVD.
+- Facility-membership flags (`is_secured` / `is_bes` / `is_bps` / `is_bptf`) are no longer on core equipment tables; they live in the optional `facility_memberships` sidecar (omitted by PSLF export). Do not invent BES from kV.
+- `branches` is 24 columns (duplicated FACTS columns removed). Trailing **`g_from` / `b_from` / `g_to` / `b_to`** are **null** (EPC branch records carry R, X, and B only). `b_shunt` stays total line charging. Bus `g_shunt` / `b_shunt` aggregation sums `fixed_shunts` only.
 - Equipment tables include nullable trailing **`mrid`** on new exports; `buses.latitude` / `buses.longitude` are null (no WGS84 in EPC).
-- Optional tables (`remedial_action_schemes`, `contingency_island_analysis`, `contingency_sequences`, `scenario_context`, computational load profiles) are not emitted on the standard PSLF export path. `dc_converters` is always emitted, including zero rows, and is not one of the 18 canonical tables (`raptrix.features.dc_converters=true`). `dc_lines_2w` stays the empty 15-column table (`p_setpoint_mw` is rectifier DC power). `contingencies` is a zero-row stub (`tpl_category` / `reserved` null).
+- `switched_shunts.shunt_id` and `switched_shunt_banks.shunt_id` are non-null `Dictionary(Int32, Utf8)` (`{bus_id}_shunt_{n}`), assigned deterministically at ingestion. All string dictionaries use `Dictionary(Int32, Utf8)`.
+- Required canonical tables are **19** (`dc_converters` is required, zero rows allowed when absent). Optional tables (`remedial_action_schemes`, `contingency_island_analysis`, `contingency_sequences`, `contingency_outcomes`, `scenario_context`, `computational_load_profiles`, `facility_memberships`, `facts_devices`, `sal_provenance`, `model_upgrade_audit`) are not emitted on the standard PSLF export path. `dc_lines_2w` stays the empty 15-column table (`p_setpoint_mw` is rectifier DC power). `contingencies` is a 4-column zero-row stub (`tpl_category` / `reserved` null).
 - DYD records feed IBR classification and `dynamics_models`. `classical_params` is present and null (DYD numerics stay positional).
 
 ## Transformers
@@ -136,14 +137,14 @@ Builders live in `src/export.rs`.
 | `buses` | Implemented — dictionary type tokens, `bus.volt` operating seed, Q aggregation, bus_uuid |
 | `generators` | Implemented — nullable controlled_bus_id, IBR subtype from DYD, params map, Q sanitization |
 | `loads` | Implemented — constant-PQ; ZIP columns null; trailing `mrid` null |
-| `branches` | Implemented — system-base pu R/X/B, FACTS columns null. Width 36. Trailing `g_from` / `b_from` / `g_to` / `b_to` are null. `b_shunt` stays total line charging. |
+| `branches` | Implemented — system-base pu R/X/B. Width 24. Trailing `g_from` / `b_from` / `g_to` / `b_to` are null. `b_shunt` stays total line charging. |
 | `transformers_2w` / `transformers_3w` | Two-winding records only. `transformers_3w` is empty. `phase_shift` is degrees. |
-| `switched_shunts` + `switched_shunt_banks` | Implemented — granular PSLF SVD steps; trailing `mrid` null |
+| `switched_shunts` + `switched_shunt_banks` | Implemented — granular PSLF SVD steps; non-null `Dictionary(Int32, Utf8)` `shunt_id` FK; trailing `mrid` null |
 | `fixed_shunts` | Implemented — zero-row when EPC has no explicit shunt table; trailing `mrid` null |
 | `dynamics_models` | Implemented when `.dyd` supplied; `classical_params` null |
 | `areas`, `zones`, `owners` | Implemented |
-| `contingencies` | Zero-row stub — 10-column v0.14.1 schema; `tpl_category` / `reserved` null |
+| `contingencies` | Zero-row stub — 4-column v0.14.7 schema; `tpl_category` / `reserved` null |
 | `dc_lines_2w` | Empty 15-column table. `p_setpoint_mw` is rectifier DC power. Two-terminal DC sections are not ingested. |
-| `dc_converters` | Always emitted, including zero rows. Not one of the 18 canonical tables. |
+| `dc_converters` | Required canonical table #19 (zero rows when absent). |
 
-Optional tables (`remedial_action_schemes`, `contingency_island_analysis`, `contingency_sequences`, `scenario_context`, computational load profiles) are not emitted on the standard PSLF path. `dc_converters` is emitted with zero rows.
+Optional tables (`remedial_action_schemes`, `contingency_island_analysis`, `contingency_sequences`, `contingency_outcomes`, `scenario_context`, `computational_load_profiles`, `facility_memberships`, `facts_devices`, `sal_provenance`, `model_upgrade_audit`) are not emitted on the standard PSLF path.

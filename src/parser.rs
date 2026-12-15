@@ -687,6 +687,8 @@ fn parse_svd_data(
                 parse_svd_continuation(lines[start + 1].trim(), &mut shunt);
                 start += 1;
             }
+            let n = shunts.iter().filter(|s| s.bus == shunt.bus).count() + 1;
+            shunt.shunt_id = format!("{}_shunt_{}", shunt.bus, n).into_boxed_str();
             shunts.push(shunt);
         }
         start += 1;

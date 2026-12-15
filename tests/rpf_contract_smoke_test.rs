@@ -5,7 +5,7 @@
 // If a copy of the MPL was not distributed with this file, You can obtain one at
 // https://mozilla.org/MPL/2.0/.
 
-//! Locked RPF interchange contract smoke tests (v0.14.6, dual-read of v0.14.5).
+//! Locked RPF interchange contract smoke tests (v0.14.7 clean cut).
 
 use std::collections::HashMap;
 
@@ -17,12 +17,12 @@ use arrow::datatypes::Int32Type;
 use raptrix_cim_arrow::{
     BUS_TYPE_PV, BUS_TYPE_SLACK, IDENTITY_MODEL_HYBRID_SOLVER_FLAT_V1, METADATA_KEY_CASE_MODE,
     METADATA_KEY_COMPUTATIONAL_LOAD_MODE, METADATA_KEY_DEFAULT_SHUNT_CONTROL_MODE,
-    METADATA_KEY_FEATURE_DC_CONVERTERS, METADATA_KEY_IDENTITY_MODEL,
-    METADATA_KEY_LOADS_ZIP_FIDELITY_PRESENCE, METADATA_KEY_MRID_SUPPORT, METADATA_KEY_RPF_VERSION,
-    METADATA_KEY_SOLVED_STATE_PRESENCE, METADATA_KEY_TRANSFORMER_REPRESENTATION_MODE, RPF_VERSION,
-    TABLE_BRANCHES, TABLE_BUSES, TABLE_COMPUTATIONAL_LOAD_PROFILES, TABLE_CONTINGENCIES,
-    TABLE_CONTINGENCY_SEQUENCES, TABLE_DC_CONVERTERS, TABLE_DC_LINES_2W, TABLE_GENERATORS,
-    TABLE_METADATA, TABLE_SWITCHED_SHUNTS, rpf_file_metadata, table_schema,
+    METADATA_KEY_IDENTITY_MODEL, METADATA_KEY_LOADS_ZIP_FIDELITY_PRESENCE,
+    METADATA_KEY_MRID_SUPPORT, METADATA_KEY_RPF_VERSION, METADATA_KEY_SOLVED_STATE_PRESENCE,
+    METADATA_KEY_TRANSFORMER_REPRESENTATION_MODE, RPF_VERSION, TABLE_BRANCHES, TABLE_BUSES,
+    TABLE_COMPUTATIONAL_LOAD_PROFILES, TABLE_CONTINGENCIES, TABLE_CONTINGENCY_SEQUENCES,
+    TABLE_DC_CONVERTERS, TABLE_DC_LINES_2W, TABLE_GENERATORS, TABLE_METADATA,
+    TABLE_SWITCHED_SHUNTS, rpf_file_metadata, table_schema,
 };
 use raptrix_pslf_rs::export::build_branches_batch;
 use raptrix_pslf_rs::models::Branch;
@@ -75,7 +75,7 @@ fn dict_utf8_at(col: &dyn Array, i: usize) -> &str {
 fn crate_exports_rpf_version_constant() {
     assert_eq!(LIB_RPF_VERSION, RPF_VERSION);
     assert!(
-        matches!(RPF_VERSION, "v0.14.6"),
+        matches!(RPF_VERSION, "v0.14.7"),
         "unexpected RPF_VERSION {RPF_VERSION}"
     );
 }
@@ -100,14 +100,12 @@ fn branch_batch_appends_null_end_shunts() {
     nominal_kv.insert(2, 138.0);
 
     let batch = build_branches_batch(&[branch], &nominal_kv, 100.0).expect("branches batch");
-    assert_eq!(batch.num_columns(), 36);
-    assert_eq!(batch.schema().field(27).name(), "mrid");
-    assert_eq!(batch.schema().field(28).name(), "is_secured");
-    assert_eq!(batch.schema().field(31).name(), "is_bptf");
-    assert_eq!(batch.schema().field(32).name(), "g_from");
-    assert_eq!(batch.schema().field(33).name(), "b_from");
-    assert_eq!(batch.schema().field(34).name(), "g_to");
-    assert_eq!(batch.schema().field(35).name(), "b_to");
+    assert_eq!(batch.num_columns(), 24);
+    assert_eq!(batch.schema().field(19).name(), "mrid");
+    assert_eq!(batch.schema().field(20).name(), "g_from");
+    assert_eq!(batch.schema().field(21).name(), "b_from");
+    assert_eq!(batch.schema().field(22).name(), "g_to");
+    assert_eq!(batch.schema().field(23).name(), "b_to");
 
     let b_shunt = batch
         .column_by_name("b_shunt")
@@ -120,16 +118,7 @@ fn branch_batch_appends_null_end_shunts() {
         "b_shunt stays total line charging"
     );
 
-    for name in [
-        "is_secured",
-        "is_bes",
-        "is_bps",
-        "is_bptf",
-        "g_from",
-        "b_from",
-        "g_to",
-        "b_to",
-    ] {
+    for name in ["g_from", "b_from", "g_to", "b_to"] {
         let col = batch
             .column_by_name(name)
             .unwrap_or_else(|| panic!("{name}"));
@@ -173,13 +162,11 @@ fn exported_rpf_carries_v0130_contract_metadata() -> Result<()> {
     );
     assert_eq!(
         root_meta.get(METADATA_KEY_RPF_VERSION).map(String::as_str),
-        Some("v0.14.6")
+        Some("v0.14.7")
     );
-    assert_eq!(
-        root_meta
-            .get(METADATA_KEY_FEATURE_DC_CONVERTERS)
-            .map(String::as_str),
-        Some("true")
+    assert!(
+        !root_meta.contains_key("raptrix.features.dc_converters"),
+        "dc_converters is required table #19 with no feature flag"
     );
     assert_eq!(
         root_meta
@@ -241,8 +228,8 @@ fn exported_rpf_carries_v0130_contract_metadata() -> Result<()> {
         metadata
             .schema()
             .field_with_name("baseline_source_case_id")
-            .is_ok(),
-        "baseline_source_case_id must be present"
+            .is_err(),
+        "v0.14.7 moved SAL lineage fields off metadata into optional sal_provenance"
     );
     assert!(
         metadata
@@ -325,24 +312,13 @@ fn exported_rpf_carries_v0130_contract_metadata() -> Result<()> {
     );
 
     let branches = tables.get(TABLE_BRANCHES).expect("branches table");
-    assert_eq!(branches.schema().fields().len(), 36);
-    assert_eq!(branches.schema().field(27).name(), "mrid");
-    assert_eq!(branches.schema().field(28).name(), "is_secured");
-    assert_eq!(branches.schema().field(31).name(), "is_bptf");
-    assert_eq!(branches.schema().field(32).name(), "g_from");
-    assert_eq!(branches.schema().field(33).name(), "b_from");
-    assert_eq!(branches.schema().field(34).name(), "g_to");
-    assert_eq!(branches.schema().field(35).name(), "b_to");
-    for name in [
-        "is_secured",
-        "is_bes",
-        "is_bps",
-        "is_bptf",
-        "g_from",
-        "b_from",
-        "g_to",
-        "b_to",
-    ] {
+    assert_eq!(branches.schema().fields().len(), 24);
+    assert_eq!(branches.schema().field(19).name(), "mrid");
+    assert_eq!(branches.schema().field(20).name(), "g_from");
+    assert_eq!(branches.schema().field(21).name(), "b_from");
+    assert_eq!(branches.schema().field(22).name(), "g_to");
+    assert_eq!(branches.schema().field(23).name(), "b_to");
+    for name in ["g_from", "b_from", "g_to", "b_to"] {
         let col = branches
             .column_by_name(name)
             .unwrap_or_else(|| panic!("{name}"));
@@ -378,9 +354,9 @@ fn exported_rpf_carries_v0130_contract_metadata() -> Result<()> {
     let contingencies = tables
         .get(TABLE_CONTINGENCIES)
         .expect("contingencies table");
-    assert_eq!(contingencies.schema().fields().len(), 10);
-    assert_eq!(contingencies.schema().field(8).name(), "tpl_category");
-    assert_eq!(contingencies.schema().field(9).name(), "reserved");
+    assert_eq!(contingencies.schema().fields().len(), 4);
+    assert_eq!(contingencies.schema().field(2).name(), "tpl_category");
+    assert_eq!(contingencies.schema().field(3).name(), "reserved");
     assert_eq!(contingencies.num_rows(), 0);
     assert!(
         !tables.contains_key(TABLE_CONTINGENCY_SEQUENCES),

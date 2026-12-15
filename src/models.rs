@@ -222,12 +222,14 @@ pub struct SwitchedShunt {
     pub bank_pairs: Vec<(u32, f64)>,
     /// Flat per-step susceptance values (pu), expanded from bank_pairs.
     pub steps: Vec<f64>,
+    /// Deterministic non-null parent identity (`"{bus_id}_shunt_{n}"`), assigned once at ingestion.
+    pub shunt_id: Box<str>,
 }
 
 /// Export row for the `switched_shunt_banks` table.
 #[derive(Debug, Clone, Default)]
 pub struct SwitchedShuntBankRow {
-    pub shunt_id: i32,
+    pub shunt_id: Box<str>,
     pub bank_id: i32,
     pub b_mvar: f64,
     pub status: bool,

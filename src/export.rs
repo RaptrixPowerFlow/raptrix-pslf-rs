@@ -9,7 +9,7 @@ use arrow::array::{
     ListBuilder, MapBuilder, MapFieldNames, StringBuilder, StringDictionaryBuilder, StructBuilder,
     TimestampMicrosecondBuilder, new_null_array,
 };
-use arrow::datatypes::{Int32Type, UInt32Type};
+use arrow::datatypes::Int32Type;
 use arrow::record_batch::RecordBatch;
 use chrono::{SecondsFormat, Utc};
 use raptrix_cim_arrow::{
@@ -61,11 +61,25 @@ pub fn compute_case_fingerprint(network: &Network) -> String {
     )
 }
 
+fn ensure_switched_shunt_ids(shunts: &mut [SwitchedShunt]) {
+    let mut bus_counter: HashMap<u32, u32> = HashMap::new();
+    for shunt in shunts.iter_mut() {
+        let n = {
+            let cnt = bus_counter.entry(shunt.bus).or_insert(0);
+            *cnt += 1;
+            *cnt
+        };
+        if shunt.shunt_id.trim().is_empty() {
+            shunt.shunt_id = format!("{}_shunt_{}", shunt.bus, n).into_boxed_str();
+        }
+    }
+}
+
 pub fn derive_switched_shunt_banks(network: &mut Network) {
+    ensure_switched_shunt_ids(&mut network.switched_shunts);
     let base_mva = network.sbase.abs().max(1.0e-9);
     network.switched_shunt_banks.clear();
-    for (shunt_row_idx, shunt) in network.switched_shunts.iter().enumerate() {
-        let shunt_id = (shunt_row_idx + 1) as i32;
+    for shunt in &network.switched_shunts {
         let mut emitted_banks = 0u32;
         for (n_steps, b_pu) in &shunt.bank_pairs {
             if *b_pu <= 0.0 {
@@ -75,7 +89,7 @@ pub fn derive_switched_shunt_banks(network: &mut Network) {
             let bank_id = emitted_banks as i32;
             for step in 1..=(*n_steps as i32) {
                 network.switched_shunt_banks.push(SwitchedShuntBankRow {
-                    shunt_id,
+                    shunt_id: shunt.shunt_id.clone(),
                     bank_id,
                     b_mvar: *b_pu * base_mva,
                     status: shunt.status != 0,
@@ -525,16 +539,10 @@ pub fn build_metadata_batch(
         scenario_tags_arr.append(true);
     }
 
-    let mut hour_ahead_uncertainty_band = Float64Builder::new();
-    hour_ahead_uncertainty_band.append_null();
-    let mut commitment_source = StringBuilder::new();
-    commitment_source.append_null();
     let mut solver_q_limit_infeasible_count = Int32Builder::new();
     solver_q_limit_infeasible_count.append_null();
     let mut pv_to_pq_switch_count = Int32Builder::new();
     pv_to_pq_switch_count.append_null();
-    let mut real_time_discovery = BooleanBuilder::new();
-    real_time_discovery.append_null();
 
     let mut default_shunt_control_mode = StringDictionaryBuilder::<Int32Type>::new();
     if let Some(mode) = crate::resolved_default_shunt_control_mode(
@@ -553,7 +561,7 @@ pub fn build_metadata_batch(
         .clone();
     let computational_load_mode_col = new_null_array(&computational_load_mode_type, 1);
 
-    let mut columns: Vec<arrow::array::ArrayRef> = vec![
+    let columns: Vec<arrow::array::ArrayRef> = vec![
         Arc::new(base_mva),
         Arc::new(frequency_hz),
         Arc::new(source_format.finish()),
@@ -590,23 +598,11 @@ pub fn build_metadata_batch(
         ])),
         Arc::new(study_purpose_arr.finish()),
         Arc::new(scenario_tags_arr.finish()),
-        Arc::new(hour_ahead_uncertainty_band.finish()),
-        Arc::new(commitment_source.finish()),
         Arc::new(solver_q_limit_infeasible_count.finish()),
         Arc::new(pv_to_pq_switch_count.finish()),
-        Arc::new(real_time_discovery.finish()),
         Arc::new(default_shunt_control_mode.finish()),
         computational_load_mode_col,
     ];
-
-    for field in schema.fields().iter().skip(columns.len()) {
-        debug_assert!(
-            field.is_nullable(),
-            "unbuilt metadata column '{}' must be nullable",
-            field.name()
-        );
-        columns.push(new_null_array(field.data_type(), 1));
-    }
 
     RecordBatch::try_new(schema, columns).context("building metadata batch")
 }
@@ -887,7 +883,7 @@ pub fn build_loads_batch(loads: &[Load], base_mva: f64) -> Result<RecordBatch> {
     let mut q_i_pu = Float64Builder::new();
     let mut p_y_pu = Float64Builder::new();
     let mut q_y_pu = Float64Builder::new();
-    let mut name_b = StringDictionaryBuilder::<UInt32Type>::new();
+    let mut name_b = StringDictionaryBuilder::<Int32Type>::new();
 
     for load in loads {
         bus_id.append_value(load.bus as i32);
@@ -944,29 +940,12 @@ pub fn build_branches_batch(
     let mut rate_c = Float64Builder::new();
     let mut status = BooleanBuilder::new();
     let mut owner_id = Int32Builder::new();
-    let mut name_b = StringDictionaryBuilder::<UInt32Type>::new();
+    let mut name_b = StringDictionaryBuilder::<Int32Type>::new();
     let mut from_nominal_kv = Float64Builder::new();
     let mut to_nominal_kv = Float64Builder::new();
-    let mut device_type = StringDictionaryBuilder::<Int32Type>::new();
-    let mut control_mode = StringDictionaryBuilder::<Int32Type>::new();
-    let mut control_target_flow_mw = Float64Builder::new();
-    let mut x_min_pu = Float64Builder::new();
-    let mut x_max_pu = Float64Builder::new();
-    let mut injected_voltage_mag_pu = Float64Builder::new();
-    let mut injected_voltage_angle_deg = Float64Builder::new();
     let mut parent_line_id = Int32Builder::new();
     let mut section_index = Int32Builder::new();
     let mut mrid = StringBuilder::new();
-    let map_field_names = MapFieldNames {
-        entry: "entries".to_string(),
-        key: "key".to_string(),
-        value: "value".to_string(),
-    };
-    let mut facts_params = MapBuilder::new(
-        Some(map_field_names),
-        StringBuilder::new(),
-        Float64Builder::new(),
-    );
 
     for (idx, branch) in branches.iter().enumerate() {
         branch_id.append_value((idx + 1) as i32);
@@ -997,13 +976,6 @@ pub fn build_branches_batch(
             bus_nominal_kv,
             "branches.to_nominal_kv",
         )?);
-        device_type.append_null();
-        control_mode.append_null();
-        control_target_flow_mw.append_null();
-        x_min_pu.append_null();
-        x_max_pu.append_null();
-        injected_voltage_mag_pu.append_null();
-        injected_voltage_angle_deg.append_null();
         parent_line_id.append_null();
         section_index.append_null();
         mrid.append_value(synth_branch_mrid(
@@ -1011,19 +983,7 @@ pub fn build_branches_batch(
             branch.to_bus,
             branch.ckt.as_ref(),
         ));
-        facts_params
-            .append(false)
-            .context("building branches.facts_params null entry")?;
     }
-
-    let facts_params_arr = facts_params.finish();
-    let facts_params_target = schema
-        .field_with_name("facts_params")
-        .expect("facts_params field must exist in branches schema")
-        .data_type()
-        .clone();
-    let facts_params_cast = arrow::compute::cast(&facts_params_arr, &facts_params_target)
-        .context("casting branches facts_params")?;
 
     RecordBatch::try_new(
         schema,
@@ -1045,24 +1005,11 @@ pub fn build_branches_batch(
             Arc::new(name_b.finish()),
             Arc::new(from_nominal_kv.finish()),
             Arc::new(to_nominal_kv.finish()),
-            Arc::new(device_type.finish()),
-            Arc::new(control_mode.finish()),
-            Arc::new(control_target_flow_mw.finish()),
-            Arc::new(x_min_pu.finish()),
-            Arc::new(x_max_pu.finish()),
-            Arc::new(injected_voltage_mag_pu.finish()),
-            Arc::new(injected_voltage_angle_deg.finish()),
-            facts_params_cast,
             Arc::new(parent_line_id.finish()),
             Arc::new(section_index.finish()),
             Arc::new(mrid.finish()),
-            // v0.14.1: converters leave facility membership unknown.
-            new_null_array(&arrow::datatypes::DataType::Boolean, branches.len()),
-            new_null_array(&arrow::datatypes::DataType::Boolean, branches.len()),
-            new_null_array(&arrow::datatypes::DataType::Boolean, branches.len()),
-            new_null_array(&arrow::datatypes::DataType::Boolean, branches.len()),
-            // v0.14.4: g_from, b_from, g_to, b_to. EPC has R, X, and B only.
-            // Null means no per-end fields. b_shunt stays total line charging.
+            // EPC branch records carry R, X, and total B only (no per-end GI/BI/GJ/BJ).
+            // Null denotes unavailable end shunts; b_shunt remains total line charging.
             new_null_array(&arrow::datatypes::DataType::Float64, branches.len()),
             new_null_array(&arrow::datatypes::DataType::Float64, branches.len()),
             new_null_array(&arrow::datatypes::DataType::Float64, branches.len()),
@@ -1100,7 +1047,7 @@ pub fn build_transformers_2w_batch(
     let mut rate_b = Float64Builder::new();
     let mut rate_c = Float64Builder::new();
     let mut status = BooleanBuilder::new();
-    let mut name_b = StringDictionaryBuilder::<UInt32Type>::new();
+    let mut name_b = StringDictionaryBuilder::<Int32Type>::new();
     let mut from_nominal_kv = Float64Builder::new();
     let mut to_nominal_kv = Float64Builder::new();
     let mut mrid = StringBuilder::new();
@@ -1182,11 +1129,6 @@ pub fn build_transformers_2w_batch(
         Arc::new(from_nominal_kv.finish()),
         Arc::new(to_nominal_kv.finish()),
         Arc::new(mrid.finish()),
-        // v0.14.1: converters leave facility membership unknown.
-        new_null_array(&arrow::datatypes::DataType::Boolean, transformers.len()),
-        new_null_array(&arrow::datatypes::DataType::Boolean, transformers.len()),
-        new_null_array(&arrow::datatypes::DataType::Boolean, transformers.len()),
-        new_null_array(&arrow::datatypes::DataType::Boolean, transformers.len()),
     ];
     pad_trailing_null_columns(schema.as_ref(), &mut columns);
     RecordBatch::try_new(schema, columns).context("building transformers_2w batch")
@@ -1220,7 +1162,7 @@ pub fn build_transformers_3w_batch(
     let mut rate_b = Float64Builder::new();
     let mut rate_c = Float64Builder::new();
     let mut status = BooleanBuilder::new();
-    let mut name_b = StringDictionaryBuilder::<UInt32Type>::new();
+    let mut name_b = StringDictionaryBuilder::<Int32Type>::new();
     let mut nominal_kv_h = Float64Builder::new();
     let mut nominal_kv_m = Float64Builder::new();
     let mut nominal_kv_l = Float64Builder::new();
@@ -1306,11 +1248,6 @@ pub fn build_transformers_3w_batch(
         Arc::new(nominal_kv_m.finish()),
         Arc::new(nominal_kv_l.finish()),
         Arc::new(mrid.finish()),
-        // v0.14.1: converters leave facility membership unknown.
-        new_null_array(&arrow::datatypes::DataType::Boolean, transformers.len()),
-        new_null_array(&arrow::datatypes::DataType::Boolean, transformers.len()),
-        new_null_array(&arrow::datatypes::DataType::Boolean, transformers.len()),
-        new_null_array(&arrow::datatypes::DataType::Boolean, transformers.len()),
     ];
     pad_trailing_null_columns(schema.as_ref(), &mut columns);
     RecordBatch::try_new(schema, columns).context("building transformers_3w batch")
@@ -1426,7 +1363,11 @@ pub fn build_switched_shunts_batch(
             *cnt += 1;
             *cnt
         };
-        shunt_id.append_value(format!("{}_shunt_{}", shunt.bus, n));
+        if shunt.shunt_id.trim().is_empty() {
+            shunt_id.append_value(format!("{}_shunt_{}", shunt.bus, n));
+        } else {
+            shunt_id.append_value(shunt.shunt_id.as_ref());
+        }
     }
 
     let bus_id_arr = bus_id.finish();
@@ -1453,14 +1394,14 @@ pub fn build_switched_shunt_banks_batch(rows: &[SwitchedShuntBankRow]) -> Result
         table_schema(TABLE_SWITCHED_SHUNT_BANKS).expect("switched_shunt_banks schema must exist"),
     );
 
-    let mut shunt_id = Int32Builder::new();
+    let mut shunt_id = StringDictionaryBuilder::<Int32Type>::new();
     let mut bank_id = Int32Builder::new();
     let mut b_mvar = Float64Builder::new();
     let mut status = BooleanBuilder::new();
     let mut step = Int32Builder::new();
 
     for row in rows {
-        shunt_id.append_value(row.shunt_id);
+        shunt_id.append_value(row.shunt_id.as_ref());
         bank_id.append_value(row.bank_id);
         b_mvar.append_value(row.b_mvar);
         status.append_value(row.status);

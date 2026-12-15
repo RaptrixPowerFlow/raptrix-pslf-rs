@@ -6,7 +6,7 @@
 // https://mozilla.org/MPL/2.0/.
 
 //! `raptrix-pslf-rs` — High-performance GE PSLF (`.epc` + `.dyd`) →
-//! Raptrix PowerFlow Interchange v0.14.6 converter.
+//! Raptrix PowerFlow Interchange v0.14.7 converter.
 
 pub mod export;
 pub mod models;

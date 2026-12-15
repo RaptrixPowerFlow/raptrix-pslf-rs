@@ -22,35 +22,24 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use raptrix_cim_arrow::{
-    METADATA_KEY_FEATURE_DC_CONVERTERS, RPF_VERSION, TABLE_BRANCHES, TABLE_BUSES,
-    TABLE_COMPUTATIONAL_LOAD_PROFILES, TABLE_DC_CONVERTERS, TABLE_DC_LINES_2W,
-    TABLE_DYNAMICS_MODELS, TABLE_GENERATORS, TABLE_LOADS, TABLE_MULTI_SECTION_LINES,
-    TABLE_TRANSFORMERS_2W, TABLE_TRANSFORMERS_3W,
+    RPF_VERSION, TABLE_BRANCHES, TABLE_BUSES, TABLE_COMPUTATIONAL_LOAD_PROFILES,
+    TABLE_DC_CONVERTERS, TABLE_DC_LINES_2W, TABLE_DYNAMICS_MODELS, TABLE_GENERATORS, TABLE_LOADS,
+    TABLE_MULTI_SECTION_LINES, TABLE_TRANSFORMERS_2W, TABLE_TRANSFORMERS_3W,
 };
 
 const NETWORKS_DIR: &str = "tests/networks";
 const GOLDEN_DIR: &str = "tests/golden";
 
-const MEMBERSHIP_TABLES: &[&str] = &[
-    TABLE_BRANCHES,
-    TABLE_TRANSFORMERS_2W,
-    TABLE_TRANSFORMERS_3W,
-    TABLE_MULTI_SECTION_LINES,
-];
-
-fn assert_v0144_export_shape(path: &str) {
+fn assert_v0147_export_shape(path: &str) {
     let metadata = raptrix_cim_arrow::rpf_file_metadata(path).expect("rpf metadata");
     assert_eq!(
         metadata.get("rpf_version").map(String::as_str),
-        Some("v0.14.6"),
+        Some("v0.14.7"),
         "{path} stamp"
     );
-    assert_eq!(
-        metadata
-            .get(METADATA_KEY_FEATURE_DC_CONVERTERS)
-            .map(String::as_str),
-        Some("true"),
-        "{path} dc_converters feature flag"
+    assert!(
+        !metadata.contains_key("raptrix.features.dc_converters"),
+        "{path} must omit obsolete dc_converters feature flag"
     );
 
     let tables = raptrix_cim_arrow::read_rpf_tables(path).expect("read golden rpf");
@@ -81,7 +70,7 @@ fn assert_v0144_export_shape(path: &str) {
         .find(|(n, _)| n == TABLE_BRANCHES)
         .map(|(_, b)| b)
         .unwrap_or_else(|| panic!("{path} missing branches"));
-    assert_eq!(branches.num_columns(), 36, "{path} branches width");
+    assert_eq!(branches.num_columns(), 24, "{path} branches width");
     for name in ["g_from", "b_from", "g_to", "b_to"] {
         let col = branches
             .column_by_name(name)
@@ -92,24 +81,21 @@ fn assert_v0144_export_shape(path: &str) {
             "{path} branches.{name} must be all-null"
         );
     }
-}
-
-fn assert_membership_flags_all_null(path: &str) {
-    let tables = raptrix_cim_arrow::read_rpf_tables(path).expect("read golden rpf");
-    for table_name in MEMBERSHIP_TABLES {
+    for table_name in [
+        TABLE_BRANCHES,
+        TABLE_TRANSFORMERS_2W,
+        TABLE_TRANSFORMERS_3W,
+        TABLE_MULTI_SECTION_LINES,
+    ] {
         let batch = tables
             .iter()
             .find(|(n, _)| n == table_name)
             .map(|(_, b)| b)
             .unwrap_or_else(|| panic!("{path} missing {table_name}"));
         for name in ["is_secured", "is_bes", "is_bps", "is_bptf"] {
-            let col = batch
-                .column_by_name(name)
-                .unwrap_or_else(|| panic!("{path} {table_name} missing {name}"));
-            assert_eq!(
-                col.null_count(),
-                col.len(),
-                "{path} {table_name}.{name} must be all-null (converters do not invent BES/secured)"
+            assert!(
+                batch.column_by_name(name).is_none(),
+                "{path} {table_name}.{name} must not exist on core tables in v0.14.7"
             );
         }
     }
@@ -307,7 +293,7 @@ fn run_case(
 #[test]
 fn golden_build_all_network_epc_cases() {
     assert!(
-        matches!(RPF_VERSION, "v0.14.6"),
+        matches!(RPF_VERSION, "v0.14.7"),
         "unexpected RPF_VERSION {RPF_VERSION}"
     );
 
@@ -443,13 +429,12 @@ fn golden_build_all_network_epc_cases() {
     }
 
     for t in &timings {
-        assert_membership_flags_all_null(&t.output_file);
-        assert_v0144_export_shape(&t.output_file);
+        assert_v0147_export_shape(&t.output_file);
         let static_alias = Path::new(GOLDEN_DIR).join(format!("{}_static.rpf", t.case_name));
-        assert_v0144_export_shape(&static_alias.to_string_lossy());
+        assert_v0147_export_shape(&static_alias.to_string_lossy());
         if t.dynamics_file.is_some() {
             let dyn_alias = Path::new(GOLDEN_DIR).join(format!("{}_dynamic.rpf", t.case_name));
-            assert_v0144_export_shape(&dyn_alias.to_string_lossy());
+            assert_v0147_export_shape(&dyn_alias.to_string_lossy());
         }
     }
 }
